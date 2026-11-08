@@ -166,7 +166,7 @@ function cloudMsg(e) {
   const c = (e && e.code) || '';
   if (c === 'permission-denied' || c === 'firestore/permission-denied') return 'Firestore rechazó el acceso. Revisa las reglas de seguridad de la base de datos.';
   if (c === 'unavailable' || c === 'firestore/unavailable') return 'Sin conexión con la nube. Tus cambios siguen guardados en este dispositivo.';
-  if (c === 'too-big' || c === 'resource-exhausted' || c === 'invalid-argument') return 'Los datos superan el límite de 1 MB de Firestore. Quita algunas fotos de equipos e inténtalo de nuevo.';
+  if (c === 'too-big' || c === 'resource-exhausted' || c === 'invalid-argument') return 'Los datos (sin contar las fotos) superan el límite de 1 MB de Firestore, o una foto es demasiado grande. Prueba con otra foto más liviana.';
   if (c === 'not-found') return (e && e.message) || 'Todavía no hay datos en la nube.';
   return (e && e.message) || c || 'Error desconocido.';
 }
@@ -1487,6 +1487,18 @@ try {
   const auth = authM.getAuth(app);
   const db = fsM.getFirestore(app);
   const ref = (uid) => fsM.doc(db, "users", uid);
+  const fref = (uid) => fsM.collection(db, "users", uid, "fotos");
+  let known = {};      // fotos que ya están en la nube (id de equipo -> imagen)
+  let noSub = false;   // si las reglas no permiten la subcolección, se guarda todo en un solo documento
+  const wrap = (main, fotos, fm) => ({
+    exists: () => main.exists(),
+    metadata: { fromCache: main.metadata.fromCache, hasPendingWrites: main.metadata.hasPendingWrites || !!(fm && fm.hasPendingWrites) },
+    data: () => {
+      const d = main.data();
+      if (!d || !Array.isArray(d.inventory)) return d;
+      return Object.assign({}, d, { inventory: d.inventory.map((i) => (i && fotos[i.id] ? Object.assign({}, i, { foto: fotos[i.id] }) : i)) });
+    }
+  });
   window.FB = {
     onAuth: (cb) => authM.onAuthStateChanged(auth, cb),
     signUp: (email, pass) => authM.createUserWithEmailAndPassword(auth, email, pass),
@@ -1497,13 +1509,47 @@ try {
       try { await authM.signInWithPopup(auth, p); return "ok"; }
       catch (e) { if (e && (e.code === "auth/popup-blocked" || e.code === "auth/operation-not-supported-in-this-environment")) { await authM.signInWithRedirect(auth, p); return "redirect"; } throw e; }
     },
-    watch: (uid, onOk, onErr) => fsM.onSnapshot(ref(uid), { includeMetadataChanges: true }, onOk, onErr),
-    get: (uid) => fsM.getDoc(ref(uid)),
-    save: (uid, data, writer, stamp) => {
+    watch: (uid, onOk, onErr) => {
+      /* Datos en users/{uid}; fotos aparte en users/{uid}/fotos/{idEquipo} para no pasar el límite de 1 MB por documento. */
+      let m = null, f = null, fm = null;
+      const emit = () => { if (m && f !== null) onOk(wrap(m, f, fm)); };
+      const u1 = fsM.onSnapshot(ref(uid), { includeMetadataChanges: true }, (s) => { m = s; emit(); }, onErr);
+      const u2 = fsM.onSnapshot(fref(uid), { includeMetadataChanges: true }, (s) => {
+        const o = {}; s.forEach((d) => { const v = d.data(); if (v && typeof v.d === "string") o[d.id] = v.d; });
+        f = o; fm = s.metadata; known = o; emit();
+      }, () => { if (f === null) { f = {}; emit(); } });
+      return () => { u1(); u2(); };
+    },
+    get: async (uid) => {
+      const main = await fsM.getDoc(ref(uid));
+      const o = {};
+      try { const s = await fsM.getDocs(fref(uid)); s.forEach((d) => { const v = d.data(); if (v && typeof v.d === "string") o[d.id] = v.d; }); known = o; } catch (e) { /* sin acceso a fotos: se usa lo que traiga el documento */ }
+      return wrap(main, o, null);
+    },
+    save: async (uid, data, writer, stamp) => {
       const clean = JSON.parse(JSON.stringify({ inventory: data.inventory, projects: data.projects, loans: data.loans, personas: data.personas, casas: data.casas, kits: data.kits, categorias: data.categorias, yo: data.yo }));
+      const photos = {};
+      if (!noSub) clean.inventory = clean.inventory.map((i) => { if (i && i.foto) { photos[i.id] = i.foto; return Object.assign({}, i, { foto: "" }); } return i; });
       const payload = Object.assign(clean, { writer: writer, stamp: stamp, updatedAt: Date.now() });
-      if (new Blob([JSON.stringify(payload)]).size > 1000000) return Promise.reject({ code: "too-big" });
-      return fsM.setDoc(ref(uid), payload);
+      if (new Blob([JSON.stringify(payload)]).size > 1000000) throw { code: "too-big" };
+      if (noSub) return fsM.setDoc(ref(uid), payload);
+      let batch = fsM.writeBatch(db), bytes = 0;
+      const flush = async () => { await batch.commit(); batch = fsM.writeBatch(db); bytes = 0; };
+      try {
+        for (const id of Object.keys(photos)) {
+          if (known[id] === photos[id]) continue;
+          if (photos[id].length > 900000) throw { code: "too-big" };
+          batch.set(fsM.doc(db, "users", uid, "fotos", id), { d: photos[id] }); bytes += photos[id].length;
+          if (bytes > 4000000) await flush();
+        }
+        for (const id of Object.keys(known)) if (!photos[id]) batch.delete(fsM.doc(db, "users", uid, "fotos", id));
+        batch.set(ref(uid), payload);
+        await batch.commit();
+        known = photos;
+      } catch (e) {
+        if (e && e.code === "permission-denied") { noSub = true; return window.FB.save(uid, data, writer, stamp); }
+        throw e;
+      }
     }
   };
 } catch (e) {
