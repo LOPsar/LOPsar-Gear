@@ -256,12 +256,62 @@ function exportText(p, db) {
     lines.push(cat.toUpperCase());
     arr.forEach((x) => {
       const det = [x.item.marca, x.item.modelo].filter(Boolean).join(' ');
-      lines.push('  [ ] ' + x.qty + 'x ' + x.item.nombre + (det ? ' — ' + det : ''));
+      lines.push('  [ ] ' + x.qty + 'x ' + x.item.nombre + (det ? ' — ' + det : '') + (x.item.serie ? ' · S/N: ' + x.item.serie : ''));
     });
     lines.push('');
   });
   lines.push('Total: ' + e.length + ' equipos, ' + e.reduce((s, x) => s + x.qty, 0) + ' unidades');
   return lines.join('\n');
+}
+
+/* ---------- Exportar con números de serie (imprimir / PDF / CSV) ---------- */
+function serieRows(p, db, soloSerie) {
+  let e = projectEntries(p, db);
+  if (soloSerie) e = e.filter((x) => (x.item.serie || '').trim());
+  return e;
+}
+function escH(t) { return String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function serieCSV(p, db, soloSerie) {
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const rows = [['Categoría', 'Cantidad', 'Equipo', 'Marca', 'Modelo', 'N.º de serie', 'ID']];
+  serieRows(p, db, soloSerie).forEach((x) => rows.push([x.item.categoria, x.qty, x.item.nombre, x.item.marca || '', x.item.modelo || '', x.item.serie || '', x.item._renta ? '' : x.item.id]));
+  return '﻿' + rows.map((r) => r.map(q).join(';')).join('\r\n');
+}
+function serieHTML(p, db, soloSerie) {
+  const e = serieRows(p, db, soloSerie);
+  const meta = [p.fechas && 'Fecha(s): ' + p.fechas, p.locacion && 'Locación: ' + p.locacion, p.tipo && 'Tipo: ' + p.tipo, db.yo && 'Responsable: ' + db.yo].filter(Boolean).map(escH).join(' &nbsp;·&nbsp; ');
+  let body = '';
+  groupBy(e, (x) => x.item.categoria).forEach(([cat, arr]) => {
+    body += '<tr class="cat"><td colspan="5">' + escH(cat) + '</td></tr>';
+    arr.forEach((x) => {
+      const det = [x.item.marca, x.item.modelo].filter(Boolean).join(' · ');
+      body += '<tr><td class="c">' + x.qty + '</td><td>' + escH(x.item.nombre) + '</td><td>' + escH(det) + '</td><td class="m">' + (x.item.serie ? escH(x.item.serie) : '<span class="na">—</span>') + '</td><td class="c box"></td></tr>';
+    });
+  });
+  const con = e.filter((x) => (x.item.serie || '').trim()).length;
+  return '<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Lista de equipo · ' + escH(p.nombre) + '</title><style>'
+    + '@page{margin:14mm}body{font:12px/1.35 Arial,Helvetica,sans-serif;color:#111;margin:0}h1{font-size:20px;margin:0 0 2px}.meta{color:#444;margin-bottom:10px}'
+    + 'table{width:100%;border-collapse:collapse}th{background:#eee;text-align:left;padding:5px 6px;border:1px solid #999;font-size:11px}td{padding:5px 6px;border:1px solid #bbb;vertical-align:top}'
+    + 'tr.cat td{background:#f4f4f4;font-weight:700;text-transform:uppercase;font-size:11px;letter-spacing:.04em}.c{text-align:center;width:36px}.m{font-family:Consolas,monospace;font-size:11.5px}.na{color:#999}.box{width:46px}tr{page-break-inside:avoid}'
+    + '.foot{margin-top:10px;color:#333}.sig{margin-top:30px;display:flex;gap:40px}.sig div{flex:1;border-top:1px solid #444;padding-top:4px;font-size:11px}</style></head><body>'
+    + '<h1>' + (soloSerie ? 'Equipos con número de serie' : 'Lista de equipo') + ' · ' + escH(p.nombre) + '</h1><div class="meta">' + meta + '</div>'
+    + '<table><thead><tr><th>Cant.</th><th>Equipo</th><th>Marca / Modelo</th><th>N.º de serie</th><th>Rev.</th></tr></thead><tbody>' + body + '</tbody></table>'
+    + '<div class="foot">Total: ' + e.length + ' equipos, ' + e.reduce((s, x) => s + x.qty, 0) + ' unidades · ' + con + ' con número de serie · Generado ' + new Date().toLocaleDateString('es-CR') + '</div>'
+    + '<div class="sig"><div>Entrega / Responsable</div><div>Recibe / Seguridad</div></div></body></html>';
+}
+function printSerie(p, db, soloSerie) {
+  const fr = document.createElement('iframe');
+  fr.setAttribute('aria-hidden', 'true');
+  fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  fr.srcdoc = serieHTML(p, db, soloSerie);
+  fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (x) { /* ignorado */ } setTimeout(() => fr.remove(), 60000); };
+  document.body.appendChild(fr);
+}
+function downloadFile(name, mime, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
 async function copyText(text, ta) {
@@ -429,7 +479,7 @@ function ItemForm({ db, item, onClose, A, showToast }) {
   const isNew = !item;
   const [f, setF] = useState(() => item
     ? { ...item, cantidad: String(item.cantidad), tipoProp: item.tipoProp || 'propio', duenos: (item.duenos && item.duenos.length ? item.duenos : [{ nombre: db.yo || '', pct: 100 }]).map((d) => ({ ...d })) }
-    : { id: nextId(db.inventory), categoria: '', nombre: '', marca: '', modelo: '', cantidad: '1', specs: '', estado: E_HOME, tipoProp: 'propio', duenos: [{ nombre: db.yo || '', pct: 100 }], notas: '', mant: '', foto: '' });
+    : { id: nextId(db.inventory), categoria: '', nombre: '', marca: '', modelo: '', serie: '', cantidad: '1', specs: '', estado: E_HOME, tipoProp: 'propio', duenos: [{ nombre: db.yo || '', pct: 100 }], notas: '', mant: '', foto: '' });
   const [err, setErr] = useState('');
   const [busyFoto, setBusyFoto] = useState(false);
   const cats = item && item.categoria && !db.categorias.includes(item.categoria) ? [...db.categorias, item.categoria] : db.categorias;
@@ -501,6 +551,7 @@ function ItemForm({ db, item, onClose, A, showToast }) {
       <div className="sm:col-span-2"><${Field} id="f-nombre" label="Nombre del equipo"><input id="f-nombre" autoFocus=${isNew} className=${INPUT} value=${f.nombre} onChange=${set('nombre')} /><//></div>
       <${Field} id="f-marca" label="Marca"><input id="f-marca" className=${INPUT} value=${f.marca} onChange=${set('marca')} /><//>
       <${Field} id="f-modelo" label="Modelo exacto"><input id="f-modelo" className=${INPUT} value=${f.modelo} onChange=${set('modelo')} /><//>
+      <div className="sm:col-span-2"><${Field} id="f-serie" label="N.º de serie (opcional)"><input id="f-serie" className=${cn(INPUT, 'font-mono')} value=${f.serie || ''} onChange=${set('serie')} placeholder="Déjalo vacío si no aplica (gripería, cables…). Si hay varias unidades, sepáralas con coma" /><//></div>
       <${Field} id="f-cant" label="Cantidad"><input id="f-cant" type="number" min="1" inputMode="numeric" className=${INPUT} value=${f.cantidad} onChange=${set('cantidad')} /><//>
       <${Field} id="f-estado" label="Estado actual"><${EstadoSelect} value=${f.estado} onChange=${(v) => setF({ ...f, estado: v })} /><//>
 
@@ -541,7 +592,7 @@ function ItemForm({ db, item, onClose, A, showToast }) {
 
 /* ---------- Equipo de renta (temporal, solo dentro de un proyecto) ---------- */
 function RentalForm({ db, A, rental, onClose, onSave }) {
-  const [f, setF] = useState(rental ? { ...rental, cantidad: String(rental.cantidad) } : { casa: '', categoria: '', nombre: '', marca: '', modelo: '', cantidad: '1', notas: '' });
+  const [f, setF] = useState(rental ? { ...rental, cantidad: String(rental.cantidad) } : { casa: '', categoria: '', nombre: '', marca: '', modelo: '', serie: '', cantidad: '1', notas: '' });
   const [err, setErr] = useState('');
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const submit = (e) => {
@@ -551,7 +602,7 @@ function RentalForm({ db, A, rental, onClose, onSave }) {
     if (!f.nombre.trim()) return setErr('Escribe el nombre del equipo.');
     if (!f.categoria) return setErr('Elige una categoría de la lista.');
     if (!cant || cant < 1) return setErr('La cantidad debe ser 1 o más.');
-    onSave({ id: rental ? rental.id : 'RN-' + uid(), casa: f.casa, categoria: f.categoria, nombre: f.nombre.trim(), marca: (f.marca || '').trim(), modelo: (f.modelo || '').trim(), cantidad: cant, notas: (f.notas || '').trim() });
+    onSave({ id: rental ? rental.id : 'RN-' + uid(), casa: f.casa, categoria: f.categoria, nombre: f.nombre.trim(), marca: (f.marca || '').trim(), modelo: (f.modelo || '').trim(), serie: (f.serie || '').trim(), cantidad: cant, notas: (f.notas || '').trim() });
   };
   return html`<${Modal} title=${rental ? 'Editar equipo de renta' : 'Equipo de renta'} onClose=${onClose}>
     <form onSubmit=${submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -561,6 +612,7 @@ function RentalForm({ db, A, rental, onClose, onSave }) {
       <${Field} id="r-cant" label="Cantidad"><input id="r-cant" type="number" min="1" inputMode="numeric" className=${INPUT} value=${f.cantidad} onChange=${set('cantidad')} /><//>
       <${Field} id="r-marca" label="Marca"><input id="r-marca" className=${INPUT} value=${f.marca} onChange=${set('marca')} /><//>
       <${Field} id="r-modelo" label="Modelo"><input id="r-modelo" className=${INPUT} value=${f.modelo} onChange=${set('modelo')} /><//>
+      <div className="sm:col-span-2"><${Field} id="r-serie" label="N.º de serie (opcional)"><input id="r-serie" className=${cn(INPUT, 'font-mono')} value=${f.serie || ''} onChange=${set('serie')} /><//></div>
       <div className="sm:col-span-2"><${Field} id="r-notas" label="Notas (fechas de retiro y entrega, serie, etc.)"><textarea id="r-notas" rows="2" className=${INPUT} value=${f.notas} onChange=${set('notas')} /><//></div>
       ${err && html`<p className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300 sm:col-span-2">${err}</p>`}
       <div className="flex flex-wrap justify-end gap-3 sm:col-span-2"><button type="button" onClick=${onClose} className=${B_GHOST}>Cancelar</button><button type="submit" className=${B_PRIMARY}><${Icon} name="Save" />Guardar</button></div>
@@ -765,7 +817,7 @@ function Inventory({ db, filters, setFilters, A, showToast, edit, setEdit }) {
       if (filters.cat && i.categoria !== filters.cat) return false;
       if (filters.estado && i.estado !== filters.estado) return false;
       if (filters.prop && i.propiedad !== filters.prop) return false;
-      if (q && ![i.id, i.nombre, i.marca, i.modelo].join(' ').toLowerCase().includes(q)) return false;
+      if (q && ![i.id, i.nombre, i.marca, i.modelo, i.serie || ''].join(' ').toLowerCase().includes(q)) return false;
       return true;
     }).sort((a, b) => numCmp(a.id, b.id));
   }, [db.inventory, filters]);
@@ -802,7 +854,7 @@ function Inventory({ db, filters, setFilters, A, showToast, edit, setEdit }) {
         <thead><tr className="border-b border-slate-700 bg-slate-900/60 text-slate-400">${['ID', 'Equipo', 'Cant.', 'Estado actual', 'Propiedad', 'Notas', ''].map((h) => html`<th key=${h} className="lbl px-3 py-3 font-normal">${h}</th>`)}</tr></thead>
         <tbody>${list.map((it) => html`<tr key=${it.id} className="border-b border-slate-700/60 align-top hover:bg-slate-700/20">
           <td className="px-3 py-3 font-mono text-xs text-slate-400">${it.id}</td>
-          <td className="max-w-[330px] px-3 py-3"><div className="flex items-start gap-3"><${Thumb} item=${it} /><div className="min-w-0"><div className="font-semibold">${it.nombre}</div><div className="text-xs text-slate-400">${it.marca} · ${it.modelo}</div><div className="mt-0.5 text-xs text-slate-500">${it.categoria}</div></div></div></td>
+          <td className="max-w-[330px] px-3 py-3"><div className="flex items-start gap-3"><${Thumb} item=${it} /><div className="min-w-0"><div className="font-semibold">${it.nombre}</div><div className="text-xs text-slate-400">${it.marca} · ${it.modelo}</div>${it.serie && html`<div className="font-mono text-xs text-amber-300">S/N: ${it.serie}</div>`}<div className="mt-0.5 text-xs text-slate-500">${it.categoria}</div></div></div></td>
           <td className="num px-3 py-3">${it.cantidad}</td>
           <td className="w-[210px] px-3 py-3"><${EstadoSelect} value=${it.estado} onChange=${(v) => A.setEstado(it.id, v)} /></td>
           <td className="max-w-[170px] px-3 py-3 text-xs text-slate-300">${it.propiedad}</td>
@@ -810,7 +862,7 @@ function Inventory({ db, filters, setFilters, A, showToast, edit, setEdit }) {
           <td className="px-3 py-2"><div className="flex items-center justify-end"><${EditBtn} it=${it} /><${DelBtn} it=${it} /></div></td>
         </tr>`)}</tbody>
       </table></div>` : html`<div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">${list.map((it) => html`<article key=${it.id} className=${cn(CARD, 'flex min-w-0 flex-col gap-3 p-4')}>
-        <div className="flex items-start justify-between gap-2"><${Thumb} item=${it} /><div className="min-w-0 flex-1"><div className="font-mono text-xs text-slate-500">${it.id} · ${it.categoria}</div><h3 className="font-sans text-base font-semibold leading-snug normal-case tracking-normal">${it.nombre}</h3><div className="text-xs text-slate-400">${it.marca} · ${it.modelo}</div></div><span className="num shrink-0 rounded bg-slate-900 px-2 py-1 font-mono text-xs">x${it.cantidad}</span></div>
+        <div className="flex items-start justify-between gap-2"><${Thumb} item=${it} /><div className="min-w-0 flex-1"><div className="font-mono text-xs text-slate-500">${it.id} · ${it.categoria}</div><h3 className="font-sans text-base font-semibold leading-snug normal-case tracking-normal">${it.nombre}</h3><div className="text-xs text-slate-400">${it.marca} · ${it.modelo}</div>${it.serie && html`<div className="font-mono text-xs text-amber-300">S/N: ${it.serie}</div>`}</div><span className="num shrink-0 rounded bg-slate-900 px-2 py-1 font-mono text-xs">x${it.cantidad}</span></div>
         <${EstadoSelect} value=${it.estado} onChange=${(v) => A.setEstado(it.id, v)} />
         <div className="text-xs text-slate-300">${it.propiedad}</div>
         ${it.notas && html`<p className="line-clamp-3 text-xs text-slate-400">${it.notas}</p>`}
@@ -874,7 +926,7 @@ function Phase1({ project, db, A, showToast, onNext }) {
   const [q, setQ] = useState('');
   const [showExport, setShowExport] = useState(false);
   const all = useMemo(() => [...db.inventory, ...db.loans.map(loanAsItem)], [db.inventory, db.loans]);
-  const shown = all.filter((i) => !q.trim() || [i.id, i.nombre, i.marca, i.modelo].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
+  const shown = all.filter((i) => !q.trim() || [i.id, i.nombre, i.marca, i.modelo, i.serie || ''].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
   const groups = groupBy(shown, (i) => i.categoria);
   const pr = progress(project, db);
   const [kitEdit, setKitEdit] = useState(null);
@@ -933,7 +985,7 @@ function Phase1({ project, db, A, showToast, onNext }) {
 
     ${groups.length === 0 && html`<${Empty} icon="Search" title="Sin resultados" text="Ningún equipo coincide con la búsqueda." />`}
     <div className="mt-2 flex justify-end"><button onClick=${onNext} disabled=${pr.total === 0} className=${B_PRIMARY}>Siguiente: modo PREP<${Icon} name="ChevronRight" size=${16} /></button></div>
-    ${showExport && html`<${ExportModal} text=${exportText(project, db)} onClose=${() => setShowExport(false)} showToast=${showToast} />`}
+    ${showExport && html`<${ExportModal} text=${exportText(project, db)} project=${project} db=${db} onClose=${() => setShowExport(false)} showToast=${showToast} />`}
     ${manageKits && html`<${KitsManager} db=${db} A=${A} showToast=${showToast} onEdit=${(k) => { setManageKits(false); setKitEdit(k); }} onClose=${() => setManageKits(false)} />`}
     ${kitEdit && html`<${KitForm} kit=${kitEdit} all=${all} onClose=${() => setKitEdit(null)} onSave=${(k) => { A.saveKit(k); setKitEdit(null); showToast('Kit guardado: ' + k.nombre); }} />`}
   </div>`;
@@ -967,7 +1019,7 @@ function KitForm({ kit, all, onClose, onSave }) {
   const [icon, setIcon] = useState(kit.icon || 'Package');
   const [ids, setIds] = useState(() => new Set(kit.ids || []));
   const [q, setQ] = useState('');
-  const shown = all.filter((i) => !q.trim() || [i.id, i.nombre, i.marca, i.modelo].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
+  const shown = all.filter((i) => !q.trim() || [i.id, i.nombre, i.marca, i.modelo, i.serie || ''].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
   const groups = groupBy(shown, (i) => i.categoria);
   const toggle = (id) => setIds((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const setMany = (on) => setIds((s) => { const n = new Set(s); shown.forEach((i) => (on ? n.add(i.id) : n.delete(i.id))); return n; });
@@ -989,12 +1041,24 @@ function KitForm({ kit, all, onClose, onSave }) {
   <//>`;
 }
 
-function ExportModal({ text, onClose, showToast }) {
+function ExportModal({ text, project, db, onClose, showToast }) {
   const ta = useRef(null);
+  const [solo, setSolo] = useState(false);
+  const nSerie = serieRows(project, db, true).length;
   const copy = async () => { const ok = await copyText(text, ta); showToast(ok ? 'Lista copiada al portapapeles' : 'Texto seleccionado: usa Copiar de tu dispositivo'); };
+  const fname = (project.nombre || 'proyecto').replace(/[^\wáéíóúñÁÉÍÓÚÑ -]+/g, '').trim().replace(/\s+/g, '_');
   return html`<${Modal} title="Lista de equipo para el crew" onClose=${onClose}>
-    <textarea ref=${ta} readOnly rows="14" value=${text} onFocus=${(e) => e.target.select()} className=${cn(INPUT, 'font-mono text-xs leading-relaxed')} aria-label="Lista de equipo"></textarea>
-    <div className="mt-4 flex flex-wrap justify-end gap-3"><button onClick=${onClose} className=${B_GHOST}>Cerrar</button><button onClick=${copy} className=${B_PRIMARY}><${Icon} name="Copy" />Copiar lista</button></div>
+    <textarea ref=${ta} readOnly rows="12" value=${text} onFocus=${(e) => e.target.select()} className=${cn(INPUT, 'font-mono text-xs leading-relaxed')} aria-label="Lista de equipo"></textarea>
+    <div className="mt-4 rounded-md border border-slate-700 bg-slate-900/50 p-3">
+      <div className="lbl mb-2">Documento con números de serie</div>
+      <label className="mb-3 flex items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked=${solo} onChange=${(e) => setSolo(e.target.checked)} />Solo equipos con número de serie (${nSerie})</label>
+      <div className="flex flex-wrap gap-2">
+        <button onClick=${() => printSerie(project, db, solo)} disabled=${solo && nSerie === 0} className=${B_PRIMARY}><${Icon} name="Printer" />Imprimir / guardar PDF</button>
+        <button onClick=${() => { downloadFile('Equipo_' + fname + '.csv', 'text/csv;charset=utf-8', serieCSV(project, db, solo)); showToast('Archivo descargado (se abre en Excel)'); }} disabled=${solo && nSerie === 0} className=${B_GHOST}><${Icon} name="Download" />Descargar Excel (CSV)</button>
+      </div>
+      <p className="mt-2 text-xs text-slate-500">Incluye cantidad, marca, modelo y n.º de serie; los equipos sin serie salen con «—». Los números de serie se anotan al editar cada equipo.</p>
+    </div>
+    <div className="mt-4 flex flex-wrap justify-end gap-3"><button onClick=${onClose} className=${B_GHOST}>Cerrar</button><button onClick=${copy} className=${B_GHOST}><${Icon} name="Copy" />Copiar lista</button></div>
   <//>`;
 }
 
