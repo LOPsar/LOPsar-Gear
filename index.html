@@ -687,7 +687,7 @@ function Dashboard({ db, A, go, openProject, openEdit, setFilters, showToast }) 
   };
 
   return html`<div>
-    <${PageTitle} eyebrow=${new Date().toLocaleDateString('es-CR', { weekday: 'long', day: 'numeric', month: 'long' })} title="Centro de mando" />
+    <${PageTitle} eyebrow=${new Date().toLocaleDateString('es-CR', { weekday: 'long', day: 'numeric', month: 'long' })} title="Inicio" />
     <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
       ${kpis.map((k) => html`<button key=${k.label} onClick=${() => openFiltered(k.filter)} className=${cn(CARD, 'flex min-h-[104px] flex-col items-start gap-1 p-4 text-left transition-colors hover:border-amber-500/60', k.span && 'col-span-2 md:col-span-1')}>
         <span className="lbl flex items-center gap-2"><span className=${cn('h-2 w-2 rounded-full', k.dot)}></span>${k.label}</span>
