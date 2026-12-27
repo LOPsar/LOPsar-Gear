@@ -1370,10 +1370,10 @@ try {
     signOut: () => authM.signOut(auth),
     /* lo marcado como equipo o vehículo en el desglose de Guionista, para el rodaje conectado */
     guion: async (uid, rodaje) => {
-      const q = await fsM.getDocs(fsM.query(fsM.collection(db, "celtx_projects"), fsM.where("owner", "==", uid))), o = new Map();
-      const pl = []; q.forEach((d) => { const v = d.data(); if (v.rodaje === rodaje) pl.push([d.id, v]); });
-      for (const [pid, p] of pl) {
-        const lee = async (t) => { const x = (p.docs || []).find((z) => z.type === t); if (!x) return null; const g = await fsM.getDoc(fsM.doc(db, "celtx_projects", pid, "docs", x.id)); return g.exists() ? JSON.parse(g.data().json) : null; };
+      const o = new Map(), q = []; for (const [c, f] of [[fsM.query(fsM.collection(db, "celtx_projects"), fsM.where("owner", "==", uid)), (p, d) => fsM.doc(db, "celtx_projects", p, "docs", d)], [fsM.collection(db, "users", uid, "h_guion"), (p, d) => fsM.doc(db, "users", uid, "h_guiondoc", p + "_" + d)]]) try { (await fsM.getDocs(c)).forEach((d) => q.push([d, f])); } catch (e) {}
+      const pl = []; q.forEach(([d, f]) => { const v = d.data(); if (v.rodaje === rodaje) pl.push([d.id, v, f]); });
+      for (const [pid, p, f] of pl) {
+        const lee = async (t) => { const x = (p.docs || []).find((z) => z.type === t); if (!x) return null; const g = await fsM.getDoc(f(pid, x.id)); return g.exists() ? JSON.parse(g.data().json) : null; };
         const g = await lee("script"), b = await lee("breakdown"); if (!g) continue; let n = 0, id = ""; const num = {}, fijo = (g.rev && g.rev.num) || {}, pon = (t, e) => { const k = t.trim().toLowerCase(); if (!k) return; if (!o.has(k)) o.set(k, { t: t.trim(), s: [] }); if (!o.get(k).s.includes(e)) o.get(k).s.push(e); };
         for (const z of g.blocks || []) { if (z.t === "scene") { n++; id = z.id; num[id] = fijo[id] || n; } const h = document.createElement("div"); if (/<mark/.test(z.h)) { h.innerHTML = z.h; h.querySelectorAll('mark[data-c="equ"]').forEach((m) => pon(m.textContent, num[id])); } }
         for (const e in (b && b.ex) || {}) if (num[e]) b.ex[e].forEach((x) => { if (x.c === "equ") pon(x.t, num[e]); });
